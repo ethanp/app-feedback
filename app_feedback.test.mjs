@@ -10,7 +10,7 @@ import { feedbackClient } from './feedback_client.mjs';
 import { FeedbackStore } from './feedback_store.mjs';
 import { QuestionBoard } from './question_board.mjs';
 import { createFeedbackServer } from './server.mjs';
-import { startNextSession } from './start_sessions.mjs';
+import { feedbackSessionSettings, startNextSession } from './start_sessions.mjs';
 
 const password = 'long shared password';
 const png = Buffer.concat([
@@ -329,4 +329,14 @@ test('a tool call of a feedback session is reported with its stage, step and not
   await new Promise((resolve) => reporter.on('close', resolve));
   const { progress } = await (await call('GET', `/feedback/${id}`)).json();
   assert.deepEqual([progress.stage, progress.step, progress.note], ['checking', 'Run the tests', 'Found the cause.']);
+});
+
+test("an owner's settings apply to a feedback session without displacing its progress hook", () => {
+  const settings = JSON.parse(feedbackSessionSettings('/hook.sh', 'item-1', {
+    autoMode: { allow: ['$defaults', 'Deploying is authorized.'] },
+    hooks: {},
+  }));
+  assert.deepEqual(settings.autoMode.allow, ['$defaults', 'Deploying is authorized.']);
+  assert.equal(settings.remoteControlAtStartup, true);
+  assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, '"/hook.sh" item-1');
 });

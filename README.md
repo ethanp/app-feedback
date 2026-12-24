@@ -60,6 +60,7 @@ item started over two hours ago no longer holds the others back.
 | `FEEDBACK_URLS`, `FEEDBACK_PASSWORD` | As above |
 | `FEEDBACK_SESSION_DIR` | Folder the session works in |
 | `FEEDBACK_SESSION_PROMPT` | File with the session's instructions. The item's id is added |
+| `FEEDBACK_SESSION_SETTINGS` | Optional file of Claude Code settings (JSON) for these sessions only, such as `autoMode` rules |
 | `CLAUDE_BIN` | The `claude` command, signed in. Default `claude` |
 
 Run `claude` in that folder once first, to sign in and accept the folder and its

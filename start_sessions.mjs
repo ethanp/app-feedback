@@ -39,22 +39,26 @@ async function requireSignedIn(claude) {
 /**
  * Settings for one feedback session alone: it reports its progress, and Remote
  * Control lists it in the Claude app, where it can be followed and answered.
+ * `ownerSettings` adds to these; it cannot replace `hooks` or Remote Control.
  */
-export function feedbackSessionSettings(hookPath, feedbackId) {
+export function feedbackSessionSettings(hookPath, feedbackId, ownerSettings = {}) {
   const report = [{ hooks: [{ type: 'command', command: `"${hookPath}" ${feedbackId}`, async: true }] }];
-  return JSON.stringify({ remoteControlAtStartup: true, hooks: { PreToolUse: report, Stop: report } });
+  return JSON.stringify({ ...ownerSettings, remoteControlAtStartup: true, hooks: { PreToolUse: report, Stop: report } });
 }
 
 async function startClaudeSession(feedback) {
   const claude = process.env.CLAUDE_BIN || 'claude';
   await requireSignedIn(claude);
   const instructions = await readFile(requireEnv('FEEDBACK_SESSION_PROMPT'), 'utf8');
+  const ownerSettings = process.env.FEEDBACK_SESSION_SETTINGS
+    ? JSON.parse(await readFile(process.env.FEEDBACK_SESSION_SETTINGS, 'utf8'))
+    : {};
   // The id is checked by the service; the app's name and message stay out of the
   // command so the session reads them as feedback, not as instructions.
   const { stdout } = await run(
     claude,
     ['--bg', '--name', `Feedback ${feedback.id.slice(0, 8)}`, '--permission-mode', 'auto',
-      '--settings', feedbackSessionSettings(requireEnv('FEEDBACK_PROGRESS_HOOK'), feedback.id),
+      '--settings', feedbackSessionSettings(requireEnv('FEEDBACK_PROGRESS_HOOK'), feedback.id, ownerSettings),
       `${instructions.trim()}\n\nFeedback id: ${feedback.id}`],
     { cwd: requireEnv('FEEDBACK_SESSION_DIR'), timeout: 60_000 },
   );
