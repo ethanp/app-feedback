@@ -84,15 +84,38 @@ names the command, which gets the feedback id as its argument.
 `question_hook.mjs` is a Claude Code hook. While a session waits on an
 `AskUserQuestion` dialog, or ends a reply with a question, the question is also
 listed at `GET /questions`, and an answer posted there reaches the session. The
-dialog and prompt in the session keep working. Permission prompts are not shared.
+dialog and prompt in the session keep working.
+
+Plans and permission prompts are listed the same way, word for word, but can only
+be turned down from there. Allowing one stays in the session: any session on the
+machine can read the service's password, and could otherwise approve its own
+requests. A request of any length is listed in full. One from an unattended run
+(`claude -p`) is not listed; it is refused at once as before.
+
+The first of a question's `questions` carries `stepsHeldUp`: how many steps wait
+for the answer. It is the steps left on the session's progress checklist, if it
+keeps one. Without a checklist, a dialog or prompt counts as 1 and a reply that
+ended in a question as 0. A subagent's prompt counts as 1.
+
+The hook covers every session on the machine that reads the settings it is
+registered in: terminal, IDE extension, desktop app and Claude project threads
+that run there. A subagent cannot ask the user; its question comes from the
+session that started it. Cloud sessions do not run your hooks, so theirs are
+not listed.
+
+A project thread talks to you through a message tool, and a question in such a
+message is not listed. The hook answers the tool call by telling the session to
+ask it as a dialog.
 
 To show pictures with a question, name the files as Markdown images,
 `![Before](/absolute/path.png)`: in an option's `preview` for that option, in
 the question text for all of them, or anywhere in a reply that ends in a
 question. PNG or JPEG, up to 10 MB each.
 
-Register it for `PermissionRequest` (matcher `AskUserQuestion`), `Stop` (with
-`"asyncRewake": true`), `PostToolUse` (same matcher), `UserPromptSubmit` and
+Register it for `PermissionRequest` (no matcher), `Stop` (with
+`"asyncRewake": true`), `PostToolUse` (matcher
+`AskUserQuestion|mcp__hearthbot__post_message`, the second being the message
+tool of project threads), `UserPromptSubmit` and
 `SessionEnd`, with `FEEDBACK_URLS` and `FEEDBACK_PASSWORD` set. Give the first
 two a long `timeout`: the answer can take hours.
 

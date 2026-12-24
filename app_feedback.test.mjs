@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
@@ -236,6 +236,9 @@ async function firstOpenQuestion() {
   }
 }
 
+const answerQuestion = ({ sessionId, id, questions: [{ question }] }, answer) =>
+  call('POST', `/questions/${sessionId}/answer`, { body: { id, answers: { [question]: answer } } });
+
 const dialog = (session_id) => ({
   session_id,
   hook_event_name: 'PermissionRequest',
@@ -249,14 +252,15 @@ test('an answer to a dialog question goes back to the session, once', async () =
   const question = await firstOpenQuestion();
   assert.equal(question.title, 'Active');
   const body = { id: question.id, answers: { 'Which color?': 'Blue' } };
-  assert.equal((await call('POST', `/questions/${session}/answer`, { body, authorization: '' })).status, 401);
-  assert.equal((await call('POST', `/questions/${session}/answer`, { body })).status, 200);
+  const answerPath = `/questions/${question.sessionId}/answer`;
+  assert.equal((await call('POST', answerPath, { body, authorization: '' })).status, 401);
+  assert.equal((await call('POST', answerPath, { body })).status, 200);
 
   const { code, stdout } = await waiting;
   assert.equal(code, 0);
   assert.deepEqual(JSON.parse(stdout).hookSpecificOutput.decision.updatedInput.answers, body.answers);
   assert.deepEqual(await openQuestions(), []);
-  assert.equal((await call('POST', `/questions/${session}/answer`, { body })).status, 409);
+  assert.equal((await call('POST', answerPath, { body })).status, 409);
 });
 
 test('a reply ending in a question wakes the session with the answer', async () => {
@@ -264,7 +268,7 @@ test('a reply ending in a question wakes the session with the answer', async () 
   const waiting = hook({ session_id, hook_event_name: 'Stop', last_assistant_message: 'Done.\n\nDeploy it?' });
   const question = await firstOpenQuestion();
   assert.equal(question.context, 'Done.');
-  await call('POST', `/questions/${session_id}/answer`, { body: { id: question.id, answers: { 'Deploy it?': 'Yes' } } });
+  await answerQuestion(question, 'Yes');
   const { code, stderr } = await waiting;
   assert.equal(code, 2);
   assert.match(stderr, /Answer: Yes/);
@@ -274,10 +278,120 @@ test('answering in the session withdraws the question and ends the wait', async 
   const session_id = randomUUID();
   const waiting = hook(dialog(session_id));
   await firstOpenQuestion();
-  await hook({ session_id, hook_event_name: 'PostToolUse' });
+  await hook({ session_id, hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion' });
   assert.deepEqual(await waiting, { code: 0, stdout: '', stderr: '' });
   assert.deepEqual(await openQuestions(), []);
   assert.equal((await hook({ session_id, hook_event_name: 'Stop', last_assistant_message: 'All done.' })).code, 0);
+});
+
+/** A hook event for a permission prompt, in a session whose app shows prompts. */
+async function permissionPrompt(tool_name, tool_input, { isShown = true } = {}) {
+  const sessions = join(root, '.claude', 'sessions');
+  await mkdir(sessions, { recursive: true });
+  await writeFile(join(sessions, `${process.pid}.json`), JSON.stringify({ status: isShown ? 'waiting' : 'busy' }));
+  const transcript_path = join(root, `${randomUUID()}.jsonl`);
+  const line = (part) => `${JSON.stringify({ message: { content: [part] } })}\n`;
+  const call = (id) => line({ type: 'tool_use', id, name: tool_name, input: tool_input });
+  const result = (id) => line({ type: 'tool_result', tool_use_id: id, content: 'done' });
+  // The same call was made, and allowed, before.
+  await writeFile(transcript_path, call('earlier') + result('earlier') + call('this'));
+  return {
+    event: { session_id: randomUUID(), transcript_path, hook_event_name: 'PermissionRequest', tool_name, tool_input },
+    settle: () => appendFile(transcript_path, result('this')),
+  };
+}
+
+test('a permission prompt shows the whole request and can only be denied', async () => {
+  const { event } = await permissionPrompt('Bash', { command: 'rm -rf build\ngit push', description: 'Tidy up' });
+  const waiting = hook(event);
+  const question = await firstOpenQuestion();
+  const [{ question: asked, options }] = question.questions;
+  assert.ok(asked.endsWith('\n\nrm -rf build\ngit push'));
+  assert.deepEqual(options.map(({ label }) => label), ['Deny']);
+  // Even "Allow" is an instruction that comes with the denial.
+  await answerQuestion(question, 'Allow');
+  const { decision } = JSON.parse((await waiting).stdout).hookSpecificOutput;
+  assert.equal(decision.behavior, 'deny');
+  assert.match(decision.message, /saying: Allow$/);
+});
+
+test('a prompt settled in the session leaves the list, whatever else the session does', async () => {
+  const { event, settle } = await permissionPrompt('ExitPlanMode', { plan: '# Plan\n1. Do it' });
+  const waiting = hook(event);
+  assert.match((await firstOpenQuestion()).questions[0].question, /1\. Do it$/);
+  await hook({ session_id: event.session_id, hook_event_name: 'Stop', last_assistant_message: 'Waiting on a subagent.' });
+  assert.equal((await openQuestions()).length, 1);
+  await settle();
+  assert.deepEqual(await waiting, { code: 0, stdout: '', stderr: '' });
+  assert.deepEqual(await openQuestions(), []);
+});
+
+test('a prompt nobody could answer is left to the session', async () => {
+  const unattended = await permissionPrompt('Bash', { command: 'ls' }, { isShown: false });
+  assert.equal((await hook(unattended.event)).stdout, '');
+});
+
+test('a request of any length is listed whole, and can be turned down', async () => {
+  const command = `echo ${'x'.repeat(2_000_000)} && rm -rf build`;
+  const { event } = await permissionPrompt('Bash', { command });
+  const waiting = hook(event);
+  const question = await firstOpenQuestion();
+  assert.ok(question.questions[0].question.endsWith(`\n\n${command}`));
+  await answerQuestion(question, 'Deny');
+  assert.equal(JSON.parse((await waiting).stdout).hookSpecificOutput.decision.behavior, 'deny');
+});
+
+test('a question says how many steps wait for it', async () => {
+  const transcript_path = join(root, `${randomUUID()}.jsonl`);
+  const checklist = (text) =>
+    `${JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'mcp__hearthbot__update_progress_checklist', input: { text } }] } })}\n`;
+  const heldUpBy = async (event) => {
+    const session_id = randomUUID();
+    const waiting = hook({ ...event, session_id, transcript_path });
+    const { questions: [{ stepsHeldUp }] } = await firstOpenQuestion();
+    await hook({ session_id, hook_event_name: 'UserPromptSubmit' });
+    await waiting;
+    return stepsHeldUp;
+  };
+  const reply = { hook_event_name: 'Stop', last_assistant_message: 'Deploy it?' };
+  assert.equal(await heldUpBy(dialog()), 1);
+  assert.equal(await heldUpBy(reply), 0);
+
+  await writeFile(transcript_path, checklist('Old\n\n○ a\n○ b\n○ c\n○ d') + checklist('New\n\n✓ a\n✱ b\n○ c\n○ d'));
+  assert.equal(await heldUpBy(dialog()), 3);
+  assert.equal(await heldUpBy(reply), 3);
+  assert.equal(await heldUpBy({ ...dialog(), agent_id: 'a1' }), 1);
+
+  await appendFile(transcript_path, checklist('New\n\n✓ a\n✓ b'));
+  assert.equal(await heldUpBy(dialog()), 1);
+});
+
+test('two prompts of one session are listed side by side', async () => {
+  const [first, second] = [await permissionPrompt('Bash', { command: 'a' }), await permissionPrompt('Bash', { command: 'b' })];
+  second.event.session_id = first.event.session_id;
+  const waiting = [hook(first.event), hook(second.event)];
+  while ((await openQuestions()).length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+  await Promise.all([first.settle(), second.settle()]);
+  await Promise.all(waiting);
+  assert.deepEqual(await openQuestions(), []);
+});
+
+test('a question in a message to the user is sent back to be asked as a dialog', async () => {
+  const replyTo = async (text) => {
+    const { code, stdout } = await hook({
+      session_id: randomUUID(),
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__hearthbot__post_message',
+      tool_input: { text },
+    });
+    assert.equal(code, 0);
+    return stdout && JSON.parse(stdout).hookSpecificOutput.additionalContext;
+  };
+  assert.match(await replyTo('**Can I apply the migration?** It adds a column.'), /AskUserQuestion/);
+  assert.match(await replyTo('Should I publish it at `me/repo`?'), /AskUserQuestion/);
+  assert.match(await replyTo('Which one, A or B?\n\nI would pick A.'), /AskUserQuestion/);
+  assert.equal(await replyTo('Every (?) opens now, and "Ready to go?" is gone. See [it](https://x.test/?a=1).'), '');
+  assert.equal(await replyTo('Run `ls a?` to check.'), '');
 });
 
 test('a question nobody is waiting on any more is not offered', () => {
@@ -301,15 +415,15 @@ test("a dialog's pictures can be read while it waits", async () => {
   const question = await firstOpenQuestion();
   assert.deepEqual(question.pictures, [{ label: 'Red', prompt: 0, option: 'Red' }]);
   let picture;
-  do picture = await call('GET', `/questions/${session}/pictures/0`);
+  do picture = await call('GET', `/questions/${question.sessionId}/pictures/0`);
   while (picture.status === 404);
   assert.equal(picture.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
-  assert.equal((await call('GET', `/questions/${session}/pictures/0`, { authorization: '' })).status, 401);
+  assert.equal((await call('GET', `/questions/${question.sessionId}/pictures/0`, { authorization: '' })).status, 401);
 
   await hook({ session_id: session, hook_event_name: 'SessionEnd' });
   await waiting;
-  assert.equal((await call('GET', `/questions/${session}/pictures/0`)).status, 404);
+  assert.equal((await call('GET', `/questions/${question.sessionId}/pictures/0`)).status, 404);
 });
 
 test('a tool call of a feedback session is reported with its stage, step and note', async () => {
