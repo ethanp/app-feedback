@@ -1,0 +1,10 @@
+{
+  "name": "app-feedback",
+  "version": "1.0.0",
+  "description": "Collects feedback from inside your apps for Claude Code to work through over MCP",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "test": "node --test"
+  }
+}
