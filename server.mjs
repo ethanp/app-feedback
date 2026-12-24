@@ -2,20 +2,23 @@
 // to Claude Code through feedback_mcp.mjs.
 //
 //   PUT  /feedback/<uuid>              an app sends; repeating it is harmless
-//   GET  /feedback?status=open&app=x   reader: list, oldest first; open means
+//   GET  /feedback?status=open&app=x   list, oldest first; open means
 //                                      not resolved, so it includes started
-//   GET  /feedback/<uuid>              reader: one
-//   GET  /feedback/<uuid>/screenshot   reader: PNG
-//   POST /feedback/<uuid>/start        reader: work on it began
-//   POST /feedback/<uuid>/resolve      reader: { resolution }
-//   GET  /health
+//   GET  /feedback/<uuid>              one
+//   GET  /feedback/<uuid>/screenshot   PNG
+//   POST /feedback/<uuid>/start        work on it began
+//   POST /feedback/<uuid>/resolve      { resolution }
+//   GET  /health                      no password
+//
+// Everything else needs `Authorization: Bearer <FEEDBACK_PASSWORD>`.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { FeedbackStore } from './feedback_store.mjs';
-import { appThatSigned, readAudience, sendAudience } from './feedback_tokens.mjs';
 
 const maxBodyBytes = 20 * 1024 * 1024;
 const maxMessageLength = 10_000;
+const maxAppNameLength = 100;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const feedbackPath =
   /^\/feedback\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/screenshot|\/start|\/resolve)?$/;
@@ -27,28 +30,23 @@ class RequestError extends Error {
   }
 }
 
-/**
- * Only the key of `readerApp` reads, so a key taken from any other app can only
- * send.
- * @param {{ store: FeedbackStore, keysByApp: Map<string, Buffer>, readerApp: string }} options
- */
-export function createFeedbackServer({ store, keysByApp, readerApp }) {
-  function requireApp(request, audience) {
-    const token = request.headers.authorization?.replace(/^Bearer /, '');
-    const app = appThatSigned({ token, audience, keysByApp });
-    if (!app) throw new RequestError(401, 'Not signed by a known app');
-    return app;
-  }
+/** Equal length whatever the text, which timingSafeEqual requires. */
+const digestOf = (text) => createHash('sha256').update(text).digest();
 
-  function requireReader(request) {
-    if (requireApp(request, readAudience) !== readerApp) {
-      throw new RequestError(403, `Only ${readerApp} reads feedback`);
-    }
+/** @param {{ store: FeedbackStore, password: string }} options */
+export function createFeedbackServer({ store, password }) {
+  const expectedAuthorization = digestOf(`Bearer ${password}`);
+
+  function requirePassword(request) {
+    const given = digestOf(request.headers.authorization ?? '');
+    if (!timingSafeEqual(given, expectedAuthorization)) throw new RequestError(401, 'Wrong password');
   }
 
   async function receive(request, id) {
-    const app = requireApp(request, sendAudience);
-    const { message, sentAt, platform, screenshotPngBase64 } = await readJson(request);
+    const { app, message, sentAt, platform, screenshotPngBase64 } = await readJson(request);
+    if (typeof app !== 'string' || !app.trim() || app.length > maxAppNameLength) {
+      throw new RequestError(400, `app must be a name of at most ${maxAppNameLength} characters`);
+    }
     if (typeof message !== 'string' || message.length > maxMessageLength) {
       throw new RequestError(400, `message must be text of at most ${maxMessageLength} characters`);
     }
@@ -94,10 +92,10 @@ export function createFeedbackServer({ store, keysByApp, readerApp }) {
   async function answer(request, response) {
     const { pathname, searchParams } = new URL(request.url, 'http://feedback');
     if (request.method === 'GET' && pathname === '/health') {
-      return sendJson(response, 200, { ok: true, apps: [...keysByApp.keys()] });
+      return sendJson(response, 200, { ok: true });
     }
+    requirePassword(request);
     if (request.method === 'GET' && pathname === '/feedback') {
-      requireReader(request);
       return sendJson(response, 200, await list(searchParams));
     }
 
@@ -108,7 +106,6 @@ export function createFeedbackServer({ store, keysByApp, readerApp }) {
       throw new RequestError(404, 'Not found');
     }
 
-    requireReader(request);
     if (action === 'GET /screenshot') {
       const screenshot = await store.screenshotOf(id);
       if (!screenshot) throw new RequestError(404, `No screenshot for ${id}`);
@@ -157,29 +154,15 @@ async function readJson(request) {
   throw new RequestError(400, 'Body must be a JSON object');
 }
 
-/** `APP_KEY_WORKOUTS=<base64url key>` for each app; the name is lowercased. */
-function keysByAppFromEnv() {
-  const keysByApp = new Map();
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!name.startsWith('APP_KEY_') || !value) continue;
-    keysByApp.set(name.slice('APP_KEY_'.length).toLowerCase(), Buffer.from(value, 'base64url'));
-  }
-  return keysByApp;
-}
-
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3005);
-  const keysByApp = keysByAppFromEnv();
-  const readerApp = process.env.READER_APP;
-  if (!keysByApp.has(readerApp)) {
-    console.error('READER_APP must name an app that has an APP_KEY_<APP>');
+  const password = process.env.FEEDBACK_PASSWORD;
+  if (!password) {
+    console.error('Set FEEDBACK_PASSWORD');
     process.exit(1);
   }
   createFeedbackServer({
     store: new FeedbackStore(process.env.FEEDBACK_ROOT ?? '/data'),
-    keysByApp,
-    readerApp,
-  }).listen(port, () => {
-    console.log(`App feedback listening on port ${port} for ${[...keysByApp.keys()].join(', ')}`);
-  });
+    password,
+  }).listen(port, () => console.log(`App feedback listening on port ${port}`));
 }

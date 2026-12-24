@@ -4,15 +4,14 @@
 //
 //   FEEDBACK_URLS        where the service answers, most preferred first, such
 //                        as "http://server.lan:3005 http://server.vpn:3005"
-//   FEEDBACK_READER_KEY  base64url key of the service's READER_APP
+//   FEEDBACK_PASSWORD    the service's password
 import { runStdioMcpServer } from './stdio_mcp.mjs';
-import { readAudience, signToken } from './feedback_tokens.mjs';
 
 const routeTimeoutMs = 2_000;
 const requestTimeoutMs = 30_000;
 
 const baseUrls = requireEnv('FEEDBACK_URLS').split(/\s+/);
-const readerKey = Buffer.from(requireEnv('FEEDBACK_READER_KEY'), 'base64url');
+const password = requireEnv('FEEDBACK_PASSWORD');
 
 function requireEnv(name) {
   const value = process.env[name]?.trim();
@@ -33,10 +32,9 @@ async function reachableBaseUrl() {
 }
 
 async function request(method, path, body) {
-  const token = signToken({ key: readerKey, audience: readAudience });
   const response = await fetch(`${await reachableBaseUrl()}${path}`, {
     method,
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${password}` },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(requestTimeoutMs),
   });

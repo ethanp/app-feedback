@@ -12,32 +12,31 @@ Node 20 or later, no npm dependencies.
 
 ## Run the service
 
-Give each app a random key, and name the one app whose key may also read.
+Pick one password. Your apps and Claude Code all use it.
 
 ```bash
-export APP_KEY_NOTES="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-export READER_APP=notes
+export FEEDBACK_PASSWORD="$(openssl rand -hex 32)"
 FEEDBACK_ROOT=./data node server.mjs
 ```
 
 | Variable | Means |
 |---|---|
-| `APP_KEY_<APP>` | An app's base64url key. The key that signed a request says which app sent it |
-| `READER_APP` | The app, in lowercase, whose key may read and resolve. Every other key can only send |
+| `FEEDBACK_PASSWORD` | Required. Whoever has it can send, read and resolve feedback |
 | `FEEDBACK_ROOT` | Folder the feedback is kept in. Default `/data` |
 | `PORT` | Default `3005` |
 
 Or with Docker: `docker build -t app-feedback .`, with a volume on `/data`.
 
-The service speaks plain HTTP. Keep it on a home network or a VPN, or put it
-behind a TLS proxy.
+The service speaks plain HTTP, so the password and the screenshots cross the
+network unencrypted. Keep it on a home network or a VPN, or put it behind a TLS
+proxy. An app you give to other people would give them the password too.
 
 ## Connect Claude Code
 
 ```bash
 claude mcp add feedback \
   --env FEEDBACK_URLS="http://localhost:3005" \
-  --env FEEDBACK_READER_KEY="$APP_KEY_NOTES" \
+  --env FEEDBACK_PASSWORD="$FEEDBACK_PASSWORD" \
   -- node /path/to/app-feedback/feedback_mcp.mjs
 ```
 
@@ -51,9 +50,10 @@ session by itself.
 
 ```
 PUT /feedback/<uuid>
-Authorization: Bearer <token>
+Authorization: Bearer <password>
 
 {
+  "app": "notes",
   "message": "The timer covers the last row",
   "sentAt": "2026-01-31T18:00:00Z",
   "platform": "iOS 430x932",
@@ -61,12 +61,10 @@ Authorization: Bearer <token>
 }
 ```
 
-The token is an HS256 JWT signed with the app's key, with `aud` set to
-`app-feedback` and an `exp`. Sending the same UUID again changes nothing, so an
-app can retry until it gets a 200.
+Make the UUID once per piece of feedback. Sending the same one again changes
+nothing, so an app can retry until it gets a 200.
 
-Reading uses the reader app's key and `aud` set to `app-feedback-reader`. The
-routes are listed at the top of `server.mjs`.
+The other routes are listed at the top of `server.mjs`.
 
 ## Test
 
