@@ -1,0 +1,15 @@
+# What Line age in Workbench counts in this repo, by what the code is for.
+# Only the paths listed here count, and each file goes to the first match.
+user_code:
+  Tests:
+    - app_feedback.test.mjs
+  Take in feedback from the apps:
+    - server.mjs
+    - Dockerfile
+  Keep feedback on disk:
+    - feedback_store.mjs
+  Hand feedback to Claude Code:
+    - feedback_mcp.mjs
+    - stdio_mcp.mjs
+  Everything else:
+    - .
