@@ -72,12 +72,12 @@ export function nextForSession(open, { now, abandonedAfterMs = sessionHoldsQueue
 }
 
 /**
- * By id, what each held-up item of `open` waits behind:
+ * By id, what each blocked item of `open` is blocked on:
  * `{ id, isAwaitingReview, aheadCount }`, where `id` is the one holding the
  * queue, `isAwaitingReview` says it is the user it waits for, and `aheadCount`
- * is how many other held-up items get a session first.
+ * is how many other blocked items get a session first.
  */
-export function queuedBehind(open, { now, abandonedAfterMs = sessionHoldsQueueMs }) {
+export function blockedOn(open, { now, abandonedAfterMs = sessionHoldsQueueMs }) {
   const { holder, startable } = queueOf(open, { now, abandonedAfterMs });
   if (!holder) return new Map();
   const isAwaitingReview = designFirstStep(holder) === 'review';

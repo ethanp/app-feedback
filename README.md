@@ -55,10 +55,10 @@ on a timer (cron, launchd) on the machine that holds your code. While one item i
 in progress it starts nothing, so two sessions never edit the same checkout; an
 item started over two hours ago no longer holds the others back.
 
-`GET /feedback` marks each item held up this way with `queuedBehind`: the `id`
+`GET /feedback` marks each item blocked this way with `blockedOn`: the `id`
 of the item holding the queue, `isAwaitingReview` when it waits for your build
-review, and `aheadCount`, how many held-up items start first. An app can show it
-in place of "in progress".
+review, and `aheadCount`, how many blocked items start first. An app can show it
+as blocked, in place of "in progress".
 
 | Variable | Means |
 |---|---|

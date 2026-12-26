@@ -287,9 +287,9 @@ test('design-first feedback is picked, built, reviewed, changed, approved and on
   assert.deepEqual(await openQuestions(), []);
   assert.equal(await step(), 'build');
   assert.equal(await nextSession(), null);
-  const queuedBehind = async (held) => (await listed()).find((item) => item.id === held).queuedBehind;
-  assert.deepEqual(await queuedBehind(id), { id: other, isAwaitingReview: false, aheadCount: 0 });
-  assert.equal(await queuedBehind(other), undefined);
+  const blockedOn = async (held) => (await listed()).find((item) => item.id === held).blockedOn;
+  assert.deepEqual(await blockedOn(id), { id: other, isAwaitingReview: false, aheadCount: 0 });
+  assert.equal(await blockedOn(other), undefined);
   await call('POST', `/feedback/${other}/resolve`, { body: { resolution: 'done' } });
 
   assert.equal(await nextSession(), id);
@@ -303,7 +303,7 @@ test('design-first feedback is picked, built, reviewed, changed, approved and on
   const [review] = await openQuestions();
   assert.deepEqual(review.pictures.map(({ label }) => label), ['The design you picked', 'iPhone']);
   // Unapproved work is in the checkout, so nothing else may start, however long it waits.
-  assert.deepEqual(await queuedBehind(older), { id, isAwaitingReview: true, aheadCount: 0 });
+  assert.deepEqual(await blockedOn(older), { id, isAwaitingReview: true, aheadCount: 0 });
   assert.equal(await startNextSession({ request, startSession: async () => {}, now: Date.now() + 9 * 3_600_000 }), null);
   assert.equal((await tool('resolve_feedback', { id, changeSummary: 'Done.', resolution: 'Shipped' })).isError, true);
 

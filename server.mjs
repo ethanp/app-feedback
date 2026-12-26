@@ -49,7 +49,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { spokenQuestion, unreadFollowUps } from './conversation.mjs';
-import { designCount, designFirstStep, openReview, questionOfReview, queuedBehind, shipIt } from './design_first.mjs';
+import { designCount, designFirstStep, openReview, blockedOn, questionOfReview, shipIt } from './design_first.mjs';
 import { FeedbackStore } from './feedback_store.mjs';
 import { QuestionBoard } from './question_board.mjs';
 
@@ -188,13 +188,13 @@ export function createFeedbackServer({ store, password, questions = new Question
     const app = query.get('app');
     const feedback = await store.all();
     // Of everything unresolved: another app's feedback can hold this one up.
-    const queued = queuedBehind(feedback.filter(({ resolvedAt }) => !resolvedAt), { now: Date.now() });
+    const blocked = blockedOn(feedback.filter(({ resolvedAt }) => !resolvedAt), { now: Date.now() });
     return {
       feedback: feedback.filter(
         (item) =>
           (!app || item.app === app) &&
           (status === 'all' || (status === 'resolved') === Boolean(item.resolvedAt)),
-      ).map((item) => ({ ...withStep(item), queuedBehind: queued.get(item.id) })),
+      ).map((item) => ({ ...withStep(item), blockedOn: blocked.get(item.id) })),
     };
   }
 
