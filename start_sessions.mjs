@@ -12,9 +12,6 @@ import { feedbackClient, requireEnv } from './feedback_client.mjs';
 
 const run = promisify(execFile);
 
-/** A session older than this is taken to have been abandoned. */
-const sessionHoldsQueueMs = 2 * 60 * 60 * 1000;
-
 /** A session that works has reported its first tool call by then. */
 const beginsWithinMs = 2 * 60 * 1000;
 
@@ -52,7 +49,7 @@ async function withoutFalseStart(feedback, { request, sessionOf, now }) {
 export async function startNextSession({ request, startSession, sessionOf, now = Date.now() }) {
   const { feedback } = await (await request('GET', '/feedback?status=open')).json();
   const open = await Promise.all(feedback.map((item) => withoutFalseStart(item, { request, sessionOf, now })));
-  const next = nextForSession(open, { now, abandonedAfterMs: sessionHoldsQueueMs });
+  const next = nextForSession(open, { now });
   if (!next) return null;
   await startSession(next);
   await request('POST', `/feedback/${next.id}/start`);

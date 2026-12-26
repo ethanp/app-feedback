@@ -44,19 +44,44 @@ function takenAt(feedback, now) {
   return sessionStartedAt ?? (designFirst ? undefined : startedAt);
 }
 
+/** A session older than this is taken to have been abandoned. */
+const sessionHoldsQueueMs = 2 * 60 * 60 * 1000;
+
 /**
- * The feedback a new session should take, or null when there is none or another
- * one is at work. `open` is the unresolved feedback, oldest first.
+ * Who is at the head of the queue of `open`, the unresolved feedback oldest
+ * first. `holder` is what keeps any new session from starting, or undefined.
+ * `startable` is what waits for a session, in the order it will get one.
  *
  * Work that waits for its build review sits uncommitted in the checkout, so
  * nothing else may start until it has shipped. A design waiting to be picked
  * has changed nothing and holds up nothing.
  */
-export function nextForSession(open, { now, abandonedAfterMs }) {
+function queueOf(open, { now, abandonedAfterMs }) {
   const isAtWork = (feedback) => takenAt(feedback, now) && now - Date.parse(takenAt(feedback, now)) < abandonedAfterMs;
-  if (open.some((feedback) => isAtWork(feedback) || designFirstStep(feedback) === 'review')) return null;
   const startable = open.filter((feedback) => !takenAt(feedback, now) && !waitsForUser(feedback));
-  return startable.find((feedback) => feedback.buildReview) ?? startable[0] ?? null;
+  return {
+    holder: open.find((feedback) => designFirstStep(feedback) === 'review') ?? open.find(isAtWork),
+    startable: [...startable.filter(({ buildReview }) => buildReview), ...startable.filter(({ buildReview }) => !buildReview)],
+  };
+}
+
+/** The feedback a new session should take, or null when there is none or another one holds the queue. */
+export function nextForSession(open, { now, abandonedAfterMs = sessionHoldsQueueMs }) {
+  const { holder, startable } = queueOf(open, { now, abandonedAfterMs });
+  return holder ? null : startable[0] ?? null;
+}
+
+/**
+ * By id, what each held-up item of `open` waits behind:
+ * `{ id, isAwaitingReview, aheadCount }`, where `id` is the one holding the
+ * queue, `isAwaitingReview` says it is the user it waits for, and `aheadCount`
+ * is how many other held-up items get a session first.
+ */
+export function queuedBehind(open, { now, abandonedAfterMs = sessionHoldsQueueMs }) {
+  const { holder, startable } = queueOf(open, { now, abandonedAfterMs });
+  if (!holder) return new Map();
+  const isAwaitingReview = designFirstStep(holder) === 'review';
+  return new Map(startable.map(({ id }, aheadCount) => [id, { id: holder.id, isAwaitingReview, aheadCount }]));
 }
 
 /** An open review in the shape `GET /questions` lists a session's question. */
