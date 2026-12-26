@@ -70,6 +70,43 @@ The session runs unattended on text that came from your apps. Anyone who has the
 password can put text in front of it, so give your instructions and its
 permissions with that in mind.
 
+## Pick a design before anything is built
+
+Feedback sent with `"designFirst": true` goes through two reviews. A session
+draws five designs and hands them over with the `review_designs` tool. Once you
+pick one, a new session builds it and shows the finished screens with
+`review_build`. It can resolve the item only after you answer **Ship it**; any
+other answer goes to a session as the changes to make.
+
+Both reviews are listed at `GET /questions` under the feedback's own id, and are
+answered like any other question. They are kept on disk with the feedback, so no
+session has to wait for the answer. While a build waits for its review,
+`start_sessions.mjs` starts nothing else, because that work is still uncommitted
+in the session's folder.
+
+The session's instructions say how each step is done; `get_feedback` says which
+one an item is at.
+
+## Follow up
+
+The user can add text and marked-up pictures to an item at any time with
+`PUT /feedback/<id>/follow-ups/<uuid>`. `get_feedback` shows them and marks them
+as read. While one is unread, the item can be neither resolved nor handed over
+for review. What it does depends on where the item stands:
+
+- Waiting: the session that starts on it reads it.
+- In progress: `progress_hook.mjs` tells the session at its next tool call, or
+  wakes it when it stops. If the session has ended, a new one starts.
+- In review: it is the answer.
+- Resolved: it reopens the item for a new session. The earlier result moves into
+  the conversation.
+
+Each item keeps that `conversation`: follow-ups, the questions sessions asked with
+their answers, what the user typed into the session, and the replies to it.
+
+Any session that calls `get_feedback` marks follow-ups as read, so one that only
+looks can hide a follow-up from the session at work.
+
 ## Answer a session's questions from elsewhere
 
 Each session starts with Remote Control on, so it is listed in the Claude app on
@@ -77,7 +114,8 @@ your other devices.
 
 `progress_hook.mjs` reports what a feedback session is doing (the stage, its
 current step and the last thing it said) to `POST /feedback/<id>/progress`,
-which Workbench shows while you wait. `start_sessions.mjs` registers it with
+which Workbench shows while you wait. It also reports what is said in the session
+and passes on follow-ups. `start_sessions.mjs` registers it with
 `--settings` on the sessions it starts and no others; `FEEDBACK_PROGRESS_HOOK`
 names the command, which gets the feedback id as its argument.
 
@@ -145,6 +183,8 @@ The last two are optional. Send the screenshot already cropped, the marked copy
 with the marks drawn on it, and each mark's place in pixels of the cropped image.
 A mark is a `box` (`x`, `y`, `width`, `height`), a `point` (`x`, `y`) or an
 `arrow` (`fromX`, `fromY`, `toX`, `toY`), with an optional `note`.
+
+Add `"designFirst": true` to pick a design before anything is built.
 
 Make the UUID once per piece of feedback. Sending the same one again changes
 nothing, so an app can retry until it gets a 200.

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Starts a Claude Code session for the oldest feedback nobody has begun. One
-// pass, meant for a timer; see the README for its settings.
+// Starts a Claude Code session for the oldest feedback nobody has begun, or for
+// design-first feedback whose review the user has answered. One pass, meant for a timer; see the README for its settings.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { nextForSession } from './design_first.mjs';
 import { feedbackClient, requireEnv } from './feedback_client.mjs';
 
 const run = promisify(execFile);
@@ -19,11 +20,7 @@ const sessionHoldsQueueMs = 2 * 60 * 60 * 1000;
  */
 export async function startNextSession({ request, startSession, now = Date.now() }) {
   const { feedback } = await (await request('GET', '/feedback?status=open')).json();
-  const isBeingWorkedOn = feedback.some(
-    (item) => item.startedAt && now - Date.parse(item.startedAt) < sessionHoldsQueueMs,
-  );
-  if (isBeingWorkedOn) return null;
-  const next = feedback.find((item) => !item.startedAt);
+  const next = nextForSession(feedback, { now, abandonedAfterMs: sessionHoldsQueueMs });
   if (!next) return null;
   await startSession(next);
   await request('POST', `/feedback/${next.id}/start`);
@@ -37,13 +34,21 @@ async function requireSignedIn(claude) {
 }
 
 /**
- * Settings for one feedback session alone: it reports its progress, and Remote
+ * Settings for one feedback session alone: it reports its progress and what is
+ * said in it, and Remote
  * Control lists it in the Claude app, where it can be followed and answered.
  * `ownerSettings` adds to these; it cannot replace `hooks` or Remote Control.
  */
 export function feedbackSessionSettings(hookPath, feedbackId, ownerSettings = {}) {
-  const report = [{ hooks: [{ type: 'command', command: `"${hookPath}" ${feedbackId}`, async: true }] }];
-  return JSON.stringify({ ...ownerSettings, remoteControlAtStartup: true, hooks: { PreToolUse: report, Stop: report } });
+  const report = (more) => [{ ...more, hooks: [{ type: 'command', command: `"${hookPath}" ${feedbackId}`, async: true }] }];
+  const [reply] = report();
+  // Lets it wake the session that stopped, when the user has added something.
+  reply.hooks[0].asyncRewake = true;
+  return JSON.stringify({
+    ...ownerSettings,
+    remoteControlAtStartup: true,
+    hooks: { PreToolUse: report(), UserPromptSubmit: report(), PostToolUse: report({ matcher: 'AskUserQuestion' }), Stop: [reply] },
+  });
 }
 
 async function startClaudeSession(feedback) {

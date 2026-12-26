@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // Claude Code hook for a session started for one piece of feedback: tells the
-// service what the session is doing, so the app can show it while it waits.
-// start_sessions.mjs registers it on PreToolUse and Stop for that session only.
+// service what the session is doing and what the user and it say to each other,
+// so the app can show both, and tells the session when the user adds a
+// follow-up. start_sessions.mjs registers it for that session only:
+//
+//   PreToolUse, Stop                progress, and a reply; a follow-up comes back
+//   UserPromptSubmit                what the user typed into the session
+//   PostToolUse (AskUserQuestion)   what the user answered, wherever they did
 //
 //   progress_hook.mjs <feedback id>
 //
@@ -9,10 +14,14 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { text } from 'node:stream/consumers';
+import { unreadFollowUps } from './conversation.mjs';
 import { feedbackClient, requireEnv } from './feedback_client.mjs';
 
 const maxStepLength = 120;
 const maxNoteLength = 600;
+const tellOfFollowUp =
+  'The user added a follow-up to this feedback from Workbench. Read it now with the feedback MCP\'s get_feedback, ' +
+  'and do what it asks before you hand over or resolve anything.';
 
 /**
  * The stage a tool call shows the session has reached, or undefined when it says
@@ -51,15 +60,52 @@ const request = feedbackClient({
   urls: requireEnv('FEEDBACK_URLS'),
   password: requireEnv('FEEDBACK_PASSWORD'),
 });
-const progress =
-  event.hook_event_name === 'Stop'
-    ? { step: 'Stopped without resolving it', note: event.last_assistant_message?.trim() }
-    : {
-        stage: stageOf(event.tool_name, event.tool_input),
-        step: stepOf(event.tool_name, event.tool_input),
-        note: await latestNote(),
-      };
-progress.step = progress.step.slice(0, maxStepLength);
-progress.note = progress.note?.slice(-maxNoteLength);
-// Progress is only for show: an unreachable service must not disturb the session.
-await request('POST', `/feedback/${process.argv[2]}/progress`, progress).catch(() => {});
+const report = (part, body) => request('POST', `/feedback/${process.argv[2]}/${part}`, body);
+
+/** What the user typed into the session; null for what the machine put there. */
+function typedByUser(prompt) {
+  const typed = prompt.replace(/<!--[\s\S]*?-->/g, '').trim();
+  const isFromMachine = /^(<[a-z]|Another Claude session sent|\/\w+$)/.test(typed)
+    || typed.includes(`Feedback id: ${process.argv[2]}`) || typed.includes('The user answered from Workbench.')
+    || typed.includes(tellOfFollowUp);
+  return typed && !isFromMachine ? typed : null;
+}
+
+async function reportSaid() {
+  if (event.hook_event_name === 'UserPromptSubmit') {
+    const text = typedByUser(event.prompt);
+    if (text) await report('conversation', { from: 'user', text });
+    return;
+  }
+  const { answers } = event.tool_response ?? {};
+  for (const [question, text] of Object.entries(answers ?? event.tool_input.answers ?? {})) {
+    if (text) await report('conversation', { from: 'user', question, text });
+  }
+}
+
+async function reportProgress() {
+  const isStop = event.hook_event_name === 'Stop';
+  const reply = event.last_assistant_message?.trim();
+  const note = isStop ? reply : await latestNote();
+  const step = isStop ? 'Stopped without resolving it' : stepOf(event.tool_name, event.tool_input);
+  const feedback = await (await report('progress', {
+    stage: isStop ? undefined : stageOf(event.tool_name, event.tool_input),
+    step: step.slice(0, maxStepLength),
+    note: note?.slice(-maxNoteLength),
+    hasStopped: isStop,
+  })).json();
+  if (isStop && reply) await report('conversation', { from: 'claude', text: reply });
+  if (unreadFollowUps(feedback).length === 0) return;
+  if (!isStop) {
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event.hook_event_name, additionalContext: tellOfFollowUp } }));
+  } else if (!event.stop_hook_active) {
+    // Exit code 2 wakes the idle session and shows it this. Once: a session that
+    // stops again without reading leaves the follow-up to a new one.
+    process.stderr.write(tellOfFollowUp);
+    process.exitCode = 2;
+  }
+}
+
+// What is reported is only for show: an unreachable service must not disturb the
+// session. A follow-up it could not be told of holds up its resolve_feedback.
+await (['UserPromptSubmit', 'PostToolUse'].includes(event.hook_event_name) ? reportSaid() : reportProgress()).catch(() => {});

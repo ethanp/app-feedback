@@ -187,7 +187,7 @@ test('refuses what is not feedback', async () => {
   assert.equal((await send(randomUUID(), { sentAt: 'yesterday' })).status, 400);
   assert.equal((await send(randomUUID(), { screenshotPngBase64: 'aGVsbG8=' })).status, 400);
   assert.equal((await send('..%2f..%2fetc')).status, 404);
-  assert.equal((await send(randomUUID(), { screenshotPngBase64: 'A'.repeat(41 * 1024 * 1024) })
+  assert.equal((await send(randomUUID(), { screenshotPngBase64: 'A'.repeat(101 * 1024 * 1024) })
     .catch(() => ({ status: 413 }))).status, 413);
   assert.equal((await call('GET', `/feedback/${randomUUID()}`)).status, 404);
   assert.deepEqual(await listed(), []);
@@ -211,6 +211,122 @@ test('one session at a time, oldest first, and a failed start is tried again', a
   assert.equal(await startNextSession({ request, startSession }), newer);
   assert.equal(await startNextSession({ request, startSession, now: Date.now() + 3 * 3_600_000 }), null);
   assert.deepEqual(sessions, [older, newer]);
+});
+
+/** Runs one tool of feedback_mcp.mjs, as Claude Code would. */
+async function tool(name, input) {
+  const child = spawn('node', [fileURLToPath(new URL('feedback_mcp.mjs', import.meta.url))], {
+    env: { ...process.env, FEEDBACK_URLS: baseUrl, FEEDBACK_PASSWORD: password },
+  });
+  child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: input } })}\n`);
+  let stdout = '';
+  child.stdout.on('data', (data) => (stdout += data));
+  await new Promise((resolve) => child.on('close', resolve));
+  const { content, isError = false } = JSON.parse(stdout).result;
+  return {
+    isError,
+    text: content.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n'),
+    images: content.filter(({ type }) => type === 'image').map(({ data }) => Buffer.from(data, 'base64').toString('latin1')),
+  };
+}
+
+/** Five designs, each picture ending in its own name. */
+async function fiveDesigns() {
+  const folder = await mkdtemp(join(tmpdir(), 'designs_'));
+  return Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map(async (name) => {
+    const imagePath = join(folder, `${name}.png`);
+    await writeFile(imagePath, Buffer.concat([png, Buffer.from(name)]));
+    return { name, idea: `Idea ${name}`, imagePath };
+  }));
+}
+
+test('design-first feedback is picked, built, reviewed, changed, approved and only then resolved', async () => {
+  const [id, other] = [randomUUID(), randomUUID()];
+  await send(id, { designFirst: true, sentAt: '2026-12-24T18:00:00Z' });
+  await send(other, { sentAt: '2026-12-24T19:00:00Z' });
+  const request = feedbackClient({ urls: baseUrl, password });
+  const nextSession = () => startNextSession({ request, startSession: async () => {} });
+  const step = async () => (await listed()).find((item) => item.id === id).designFirstStep;
+  const designs = await fiveDesigns();
+  const screenshots = [{ label: 'iPhone', imagePath: designs[0].imagePath }];
+
+  assert.equal(await nextSession(), id);
+  const { startedAt } = (await listed())[0];
+  assert.match((await tool('get_feedback', { id })).text, /DESIGN FIRST[\s\S]*Change no app code/);
+  assert.equal((await tool('review_build', { id, summary: 'Built', screenshots })).isError, true);
+  assert.equal((await tool('review_designs', { id, need: 'Why', designs: designs.slice(1) })).isError, true);
+  assert.equal(await step(), 'design');
+  assert.equal((await tool('review_designs', { id, need: 'Why', designs })).isError, false);
+  assert.equal(await step(), 'pick');
+
+  // The session's own last report must not hide that it waits for the user.
+  await call('POST', `/feedback/${id}/progress`, { body: { step: 'Stopped' } });
+  assert.equal((await listed())[0].progress, undefined);
+  assert.equal((await call('POST', `/feedback/${id}/start`)).status, 409);
+
+  const [pick] = await openQuestions();
+  assert.equal(pick.title, `Feedback ${id.slice(0, 8)}`);
+  assert.deepEqual(pick.questions[0].options.map(({ label }) => label), ['One', 'Two', 'Three', 'Four', 'Five']);
+  const fourth = await call('GET', `/questions/${pick.sessionId}/pictures/3`);
+  assert.ok(Buffer.from(await fourth.arrayBuffer()).toString('latin1').endsWith('Four'));
+
+  // Other feedback goes on while designs wait, and is not interrupted by the pick.
+  assert.equal(await nextSession(), other);
+  assert.equal((await answerQuestion(pick, 'Four')).status, 200);
+  assert.equal((await answerQuestion(pick, 'One')).status, 409);
+  assert.deepEqual(await openQuestions(), []);
+  assert.equal(await step(), 'build');
+  assert.equal(await nextSession(), null);
+  await call('POST', `/feedback/${other}/resolve`, { body: { resolution: 'done' } });
+
+  assert.equal(await nextSession(), id);
+  const toBuild = await tool('get_feedback', { id });
+  assert.match(toBuild.text, /picked the design "Four": Idea Four/);
+  assert.deepEqual(toBuild.images.map((image) => image.endsWith('Four')), [true]);
+
+  await send(randomUUID(), { sentAt: '2026-12-24T17:00:00Z' });
+  await tool('review_build', { id, summary: 'Built it', screenshots });
+  const [review] = await openQuestions();
+  assert.deepEqual(review.pictures.map(({ label }) => label), ['The design you picked', 'iPhone']);
+  // Unapproved work is in the checkout, so nothing else may start, however long it waits.
+  assert.equal(await startNextSession({ request, startSession: async () => {}, now: Date.now() + 9 * 3_600_000 }), null);
+  assert.equal((await tool('resolve_feedback', { id, resolution: 'Shipped' })).isError, true);
+
+  await answerQuestion(review, 'Make the title smaller');
+  assert.equal(await step(), 'build');
+  assert.equal(await nextSession(), id);
+  assert.match((await tool('get_feedback', { id })).text, /answered: Make the title smaller/);
+  assert.equal((await tool('resolve_feedback', { id, resolution: 'Shipped' })).isError, true);
+
+  await tool('review_build', { id, summary: 'Smaller title', screenshots });
+  await answerQuestion((await openQuestions())[0], 'Ship it');
+  assert.equal(await step(), 'ship');
+  assert.equal(await nextSession(), id);
+  assert.equal((await tool('resolve_feedback', { id, resolution: 'Shipped' })).isError, false);
+  assert.equal((await listed('?status=resolved')).find((item) => item.id === id).startedAt, startedAt);
+});
+
+test('a written answer to the designs reaches the session with every design', async () => {
+  const id = randomUUID();
+  await send(id, { designFirst: true });
+  const designs = await fiveDesigns();
+  await tool('review_designs', { id, need: 'Why', designs });
+  await answerQuestion((await openQuestions())[0], 'Two, with the list from Five');
+  const toBuild = await tool('get_feedback', { id });
+  assert.match(toBuild.text, /wrote: Two, with the list from Five/);
+  assert.equal(toBuild.images.length, 5);
+
+  await tool('review_designs', { id, need: 'Why', designs });
+  assert.equal((await listed())[0].designFirstStep, 'pick');
+  assert.equal((await tool('resolve_feedback', { id, resolution: 'Not wanted', isDropped: true })).isError, false);
+  assert.deepEqual(await openQuestions(), []);
+});
+
+test('ordinary feedback asks for no review', async () => {
+  const id = randomUUID();
+  await send(id);
+  assert.equal((await tool('review_designs', { id, need: 'Why', designs: await fiveDesigns() })).isError, true);
+  assert.equal((await listed())[0].designFirstStep, undefined);
 });
 
 /** Runs question_hook.mjs as Claude Code would, with `root` as the home folder. */
@@ -453,4 +569,161 @@ test("an owner's settings apply to a feedback session without displacing its pro
   assert.deepEqual(settings.autoMode.allow, ['$defaults', 'Deploying is authorized.']);
   assert.equal(settings.remoteControlAtStartup, true);
   assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, '"/hook.sh" item-1');
+});
+
+const conversationOf = async (id) => (await (await call('GET', `/feedback/${id}`)).json()).conversation ?? [];
+const said = async (id) => (await conversationOf(id)).map(({ from, text }) => `${from}: ${text}`);
+
+const followUp = (id, text, { messageId = randomUUID(), sentAt = new Date().toISOString(), pictures } = {}) =>
+  call('PUT', `/feedback/${id}/follow-ups/${messageId}`, { body: { text, sentAt, pictures } });
+
+/** Runs progress_hook.mjs as Claude Code would in the session on `id`. */
+function progressHook(id, event) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('progress_hook.mjs', import.meta.url)), id], {
+    env: { ...process.env, FEEDBACK_URLS: baseUrl, FEEDBACK_PASSWORD: password },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (data) => (stdout += data));
+  child.stderr.on('data', (data) => (stderr += data));
+  child.stdin.end(JSON.stringify({ transcript_path: '/none', ...event }));
+  return new Promise((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })));
+}
+
+test('what the user types into the session is kept with the replies to it, and nothing the machine typed', async () => {
+  const id = randomUUID();
+  await send(id);
+  const type = (prompt) => progressHook(id, { hook_event_name: 'UserPromptSubmit', prompt });
+  const reply = (last_assistant_message) => progressHook(id, { hook_event_name: 'Stop', last_assistant_message });
+  await type(`Handle one piece of feedback.\n\nFeedback id: ${id}`);
+  await call('POST', `/feedback/${id}/resolve`, { body: { resolution: 'Moved it' } });
+  await reply('Moved it, as the result says.');
+  assert.deepEqual(await said(id), []);
+
+  await type('<task-notification>\n<task-id>1</task-id>');
+  await type('<!-- reply 1 -->\n> the timer\n\nmake it smaller');
+  await reply('It is smaller now.');
+  await reply('Nothing more to do.');
+  assert.deepEqual(await said(id), ['user: > the timer\n\nmake it smaller', 'claude: It is smaller now.']);
+});
+
+test('an answer is kept once, whether given in Workbench, in the session, or reported by both', async () => {
+  const id = randomUUID();
+  await send(id);
+  const title = `Feedback ${id.slice(0, 8)}`;
+  const askFrom = async (question, header) => {
+    const sessionId = randomUUID();
+    await call('PUT', `/questions/${sessionId}`, { body: { id: 'q', title, questions: [{ question, header }] } });
+    return (text) => call('POST', `/questions/${sessionId}/answer`, { body: { id: 'q', answers: { [question]: text } } });
+  };
+  const dialogAnswered = (answers) =>
+    progressHook(id, { hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: {}, tool_response: { answers } });
+
+  await (await askFrom('Which color? ![Red](/a/red.png)', 'Color'))('Blue');
+  await dialogAnswered({ 'Which color? ![Red](/a/red.png)': 'Blue' });
+  await dialogAnswered({ 'Which size?': 'Small' });
+  await progressHook(id, { hook_event_name: 'Stop', last_assistant_message: 'Built it.\n\nDeploy it?' });
+  await (await askFrom('Deploy it?', 'Reply'))('Yes');
+  await (await askFrom('Allow this in its session, or turn it down here\n\nrm -rf build', 'Permission'))('Deny');
+
+  assert.deepEqual(await said(id), [
+    'claude: Which color?', 'user: Blue',
+    'claude: Which size?', 'user: Small',
+    'claude: Built it.\n\nDeploy it?', 'user: Yes',
+    'claude: Asked for permission:\n\nrm -rf build', 'user: Deny',
+  ]);
+});
+
+test('a follow-up reaches the session at work, which cannot resolve before reading it', async () => {
+  const id = randomUUID();
+  const messageId = randomUUID();
+  await send(id);
+  await call('POST', `/feedback/${id}/start`);
+  const tool = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } };
+  assert.equal((await progressHook(id, tool)).stdout, '');
+
+  const markup = { marks: [{ number: 1, kind: 'point', x: 1, y: 2, note: 'here' }] };
+  const pictures = [{ pngBase64: png.toString('base64'), markedPngBase64: png.toString('base64'), markup }, { pngBase64: png.toString('base64') }];
+  assert.equal((await followUp(id, 'Also the header', { messageId, pictures })).status, 200);
+  assert.equal((await followUp(id, 'Also the header', { messageId, pictures })).status, 200);
+  const [message, ...others] = await conversationOf(id);
+  assert.equal(others.length, 0);
+  assert.deepEqual(message.pictures[0].markup, markup);
+  for (const file of [message.pictures[0].file, message.pictures[0].markedFile, message.pictures[1].file]) {
+    const picture = await call('GET', `/feedback/${id}/pictures/${file}`);
+    assert.deepEqual(Buffer.from(await picture.arrayBuffer()), png);
+  }
+
+  assert.match(JSON.parse((await progressHook(id, tool)).stdout).hookSpecificOutput.additionalContext, /get_feedback/);
+  const stopped = { hook_event_name: 'Stop', last_assistant_message: 'Done.' };
+  assert.equal((await progressHook(id, stopped)).code, 2);
+  assert.equal((await progressHook(id, { ...stopped, stop_hook_active: true })).code, 0);
+  const resolve = () => call('POST', `/feedback/${id}/resolve`, { body: { resolution: 'Moved it' } });
+  assert.equal((await resolve()).status, 409);
+
+  await call('POST', `/feedback/${id}/read`, { body: { messageIds: [messageId] } });
+  assert.equal((await progressHook(id, tool)).stdout, '');
+  assert.equal((await resolve()).status, 200);
+});
+
+test('a follow-up on resolved feedback reopens it for a new session, and keeps the earlier result', async () => {
+  const id = randomUUID();
+  await send(id);
+  await call('POST', `/feedback/${id}/start`);
+  await call('POST', `/feedback/${id}/resolve`, { body: { resolution: 'Moved it', afterScreenshotPngBase64: png.toString('base64') } });
+  assert.equal((await followUp(id, '')).status, 400);
+  await followUp(id, 'Now it covers the title');
+
+  const [reopened] = await listed();
+  assert.equal(reopened.id, id);
+  for (const field of ['startedAt', 'resolvedAt', 'resolution', 'hasAfterScreenshot']) assert.equal(reopened[field], undefined);
+  assert.deepEqual(await said(id), ['claude: Moved it', 'user: Now it covers the title']);
+  const [{ pictures: [after] }] = await conversationOf(id);
+  assert.equal((await call('GET', `/feedback/${id}/pictures/${after.file}`)).status, 200);
+
+  const started = [];
+  const request = feedbackClient({ urls: baseUrl, password });
+  await startNextSession({ request, startSession: async (feedback) => started.push(feedback.id) });
+  assert.deepEqual(started, [id]);
+});
+
+test('a session that stopped unresolved is followed by a new one once the user writes', async () => {
+  const id = randomUUID();
+  await send(id);
+  await call('POST', `/feedback/${id}/start`);
+  await progressHook(id, { hook_event_name: 'Stop', last_assistant_message: 'I could not find it.' });
+  const request = feedbackClient({ urls: baseUrl, password });
+  const startsIn = async (minutes) =>
+    startNextSession({ request, startSession: async () => {}, now: Date.now() + minutes * 60_000 });
+  assert.equal(await startsIn(5), null);
+  await followUp(id, 'It is on the second tab');
+  assert.equal(await startsIn(0), null, 'its own session is being told');
+  assert.equal(await startsIn(5), id);
+  assert.deepEqual(await said(id), ['claude: I could not find it.', 'user: It is on the second tab']);
+});
+
+test('a follow-up answers an open design review, and the picks stay in the conversation', async () => {
+  const id = randomUUID();
+  await send(id, { designFirst: true });
+  const names = ['A', 'B', 'C', 'D', 'E'];
+  const review = (body) => call('POST', `/feedback/${id}/review`, { body });
+  const designs = {
+    kind: 'design', question: 'Which design should be built?', context: 'See it at once.',
+    options: names.map((label) => ({ label })),
+    pictures: names.map((option) => ({ label: option, option, data: png.toString('base64') })),
+  };
+  assert.equal((await review(designs)).status, 200);
+  await followUp(id, 'B, but with the bar of D');
+  assert.deepEqual(await openQuestions(), []);
+  assert.equal((await listed())[0].designFirstStep, 'build');
+  assert.equal((await review(designs)).status, 409, 'the follow-up is unread');
+  await call('POST', `/feedback/${id}/read`, { body: { messageIds: [(await conversationOf(id)).at(-1).id] } });
+  await review(designs);
+  await answerQuestion(await firstOpenQuestion(), 'C');
+
+  const conversation = await conversationOf(id);
+  assert.deepEqual(conversation.map(({ text, pictures }) => [text, pictures?.length]), [
+    ['See it at once.\n\nWhich design should be built?', 5], ['B, but with the bar of D', undefined],
+    ['See it at once.\n\nWhich design should be built?', 1], ['C', undefined],
+  ]);
 });

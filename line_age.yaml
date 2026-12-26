@@ -8,7 +8,9 @@ user_code:
     - Dockerfile
   Keep feedback on disk:
     - feedback_store.mjs
+    - conversation.mjs
   Hand feedback to Claude Code:
+    - design_first.mjs
     - feedback_mcp.mjs
     - stdio_mcp.mjs
   Everything else:
