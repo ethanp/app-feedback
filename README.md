@@ -121,7 +121,9 @@ your other devices.
 `progress_hook.mjs` reports what a feedback session is doing (the stage, its
 current step and the last thing it said) to `POST /feedback/<id>/progress`,
 which Workbench shows while you wait. It also reports what is said in the session
-and passes on follow-ups. `start_sessions.mjs` registers it with
+and passes on follow-ups. The stage is read off the commands the session runs:
+once it has committed, pushed or deployed it stays at shipping while it verifies,
+until it edits a file again or a follow-up arrives. `start_sessions.mjs` registers it with
 `--settings` on the sessions it starts and no others; `FEEDBACK_PROGRESS_HOOK`
 names the command, which gets the feedback id as its argument.
 

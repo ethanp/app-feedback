@@ -12,6 +12,7 @@
 //
 // Takes the settings listed in feedback_client.mjs.
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { unreadFollowUps } from './conversation.mjs';
@@ -23,17 +24,36 @@ const tellOfFollowUp =
   'The user added a follow-up to this feedback from Workbench. Read it now with the feedback MCP\'s get_feedback, ' +
   'and do what it asks before you hand over or resolve anything.';
 
+// Where a program's name is the command being run, not an argument to another.
+const commandStart = String.raw`(?:^|[;&|({]|\b(?:then|do)\b)[ \t]*(?:(?:\w+=\S*|env|time|nohup|timeout \S+)\s+)*`;
+const shippingCommand = new RegExp(
+  commandStart + String.raw`(?:git(?:\s+-[Cc]\s+\S+)*\s+(?:commit|push)(?![\w-])|\S*workbench\s+deploy(?![\w-])|(?:(?:bash|sh|zsh)\s+)?\S*\bdeploy\.sh\b)`,
+  'm',
+);
+const checkingCommand = new RegExp(commandStart + String.raw`(?:\S*flutter\s+(?:test|analyze)|node\s+--test)(?![\w-])`, 'm');
+
+/** `script` without heredoc bodies, quoted text and comments, which only mention programs. */
+const commandsIn = (script) => script
+  .replace(/<<-?\s*(['"]?)(\w+)\1(.*)\n[\s\S]*?\n\s*\2(?=\s|$)/g, '$3')
+  .replace(/'[^']*'|"(?:\\.|[^"\\])*"|(?<![^\s;])#.*/g, 'Q');
+
+/** Memory notes and scratch files are written at any point, and fix nothing. */
+const isSessionFile = (path) =>
+  path.startsWith(`${homedir()}/.claude/`) || /^\/(private\/)?(tmp|var\/folders)\//.test(path);
+
 /**
  * The stage a tool call shows the session has reached, or undefined when it says
  * nothing about that (reading and searching happen in every stage).
  */
 function stageOf(tool, input) {
-  if (['Edit', 'Write', 'NotebookEdit'].includes(tool)) return 'fixing';
+  if (['Edit', 'Write', 'NotebookEdit'].includes(tool)) {
+    return isSessionFile(input.file_path ?? input.notebook_path) ? undefined : 'fixing';
+  }
   if (tool === 'mcp__workbench__deploy') return 'shipping';
-  const command = tool === 'Bash' ? input.command : '';
-  if (/\bgit\b[^\n;&|]*\b(commit|push)\b|workbench deploy|deploy\.sh/.test(command)) return 'shipping';
-  if (/\bflutter (test|analyze)\b|\bnode --test\b/.test(command)) return 'checking';
-  return undefined;
+  if (tool !== 'Bash') return undefined;
+  const commands = commandsIn(input.command);
+  if (shippingCommand.test(commands)) return 'shipping';
+  return checkingCommand.test(commands) ? 'checking' : undefined;
 }
 
 function stepOf(tool, input) {

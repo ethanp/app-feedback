@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { feedbackClient } from './feedback_client.mjs';
@@ -569,6 +569,44 @@ test('a tool call of a feedback session is reported with its stage, step and not
   await new Promise((resolve) => reporter.on('close', resolve));
   const { progress } = await (await call('GET', `/feedback/${id}`)).json();
   assert.deepEqual([progress.stage, progress.step, progress.note], ['checking', 'Run the tests', 'Found the cause.']);
+});
+
+test('a session stays at shipping while it verifies what it shipped, until it fixes more', async () => {
+  const id = randomUUID();
+  await send(id);
+  const stageAfter = async (tool_name, tool_input) => {
+    const reporter = spawn(process.execPath, [fileURLToPath(new URL('progress_hook.mjs', import.meta.url)), id], {
+      env: { ...process.env, FEEDBACK_URLS: baseUrl, FEEDBACK_PASSWORD: password },
+    });
+    reporter.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, transcript_path: join(root, 'none') }));
+    await new Promise((resolve) => reporter.on('close', resolve));
+    return (await (await call('GET', `/feedback/${id}`)).json()).progress.stage;
+  };
+  const run = (command) => stageAfter('Bash', { command });
+  const edit = (file_path) => stageAfter('Edit', { file_path });
+
+  assert.equal(await edit('/work/app/lib/a.dart'), 'fixing');
+  // Naming a command is not running it.
+  assert.equal(await run('cat infra/deploy.sh; git log --grep commit; rg "git push" .'), 'fixing');
+  assert.equal(await run("python3 - <<'EOF'\nprint('x; git commit')\nflutter test\nEOF"), 'fixing');
+  assert.equal(await run('cd app && flutter test'), 'checking');
+  assert.equal(await run('git -C "$repo" add . && git -C "$repo" commit -qm "fix"'), 'shipping');
+  assert.equal(await run('flutter analyze'), 'shipping');
+  assert.equal(await edit(join(homedir(), '.claude/projects/memory/note.md')), 'shipping');
+  assert.equal(await edit('/work/app/lib/a.dart'), 'fixing');
+  assert.equal(await run('(cd app; flutter test)'), 'checking');
+  for (const command of ['PATH=/usr/bin:$PATH bash infra/deploy.sh --up', 'Flutter/workbench/scripts/workbench deploy books --wait']) {
+    await edit('/work/app/lib/a.dart');
+    assert.equal(await run(command), 'shipping', command);
+  }
+});
+
+test('a follow-up to work in progress starts the stages again', async () => {
+  const id = randomUUID();
+  await send(id);
+  await call('POST', `/feedback/${id}/progress`, { body: { stage: 'shipping', step: 'Deploying' } });
+  assert.equal((await followUp(id, 'Also the title')).status, 200);
+  assert.equal((await (await call('GET', `/feedback/${id}`)).json()).progress.stage, 'reading');
 });
 
 test("an owner's settings apply to a feedback session without displacing its progress hook", () => {

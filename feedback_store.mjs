@@ -160,7 +160,14 @@ export class FeedbackStore {
         const asked = withMessage(conversation, { from: 'claude', text: question, at: askedAt, pictures: shown });
         return { ...reviewAnswered(feedback, message.text, at), conversation: withMessage(asked, message) };
       }
-      if (!feedback.resolvedAt) return { conversation: withMessage(conversation, message) };
+      if (!feedback.resolvedAt) {
+        // It starts another round, so the stages begin again.
+        const { progress } = feedback;
+        return {
+          conversation: withMessage(conversation, message),
+          progress: progress && { ...progress, stage: 'reading' },
+        };
+      }
       const result = await this.#resultAsMessage(feedback);
       return {
         conversation: withMessage(withMessage(conversation, result), message),
@@ -203,9 +210,11 @@ export class FeedbackStore {
       // The session that asked for a review reports its own end after asking.
       if (openReview(feedback)) return {};
       const { progress } = feedback;
+      // What shipped is verified too. Only more fixing takes it back.
+      const isVerifyingShipped = progress?.stage === 'shipping' && stage === 'checking';
       return {
         progress: {
-          stage: stage ?? progress?.stage ?? 'reading',
+          stage: isVerifyingShipped ? 'shipping' : stage ?? progress?.stage ?? 'reading',
           step,
           note: note ?? progress?.note,
           ...(hasStopped ? { hasStopped } : {}),
