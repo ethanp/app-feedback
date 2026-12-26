@@ -11,9 +11,11 @@
 //   POST /feedback/<uuid>/start        work on it began
 //   POST /feedback/<uuid>/progress     { stage?, step, note?, hasStopped? } what
 //                                      the session on it is doing
-//   POST /feedback/<uuid>/resolve      { resolution, beforeScreenshotPngBase64?,
+//   POST /feedback/<uuid>/resolve      { resolution, changeSummary?,
+//                                      beforeScreenshotPngBase64?,
 //                                      afterScreenshotPngBase64? } what was done,
-//                                      with PNGs of the fix when it shows
+//                                      in full and in one short sentence for
+//                                      lists, with PNGs of the fix when it shows
 //   POST /feedback/<uuid>/review       { kind: design | build, question, context?,
 //                                      options: [{ label, description? }],
 //                                      pictures: [{ label, option?, data }] }
@@ -55,6 +57,8 @@ import { QuestionBoard } from './question_board.mjs';
 const maxBodyBytes = 100 * 1024 * 1024;
 const maxMessageLength = 10_000;
 const maxAppNameLength = 100;
+// What a phone's list shows whole, in two lines.
+const maxChangeSummaryLength = 90;
 const maxFollowUpPictures = 6;
 const progressStages = ['reading', 'fixing', 'checking', 'shipping'];
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -371,14 +375,18 @@ export function createFeedbackServer({ store, password, questions = new Question
       if (kind === 'build' && !feedback.designReview?.answeredAt) throw new RequestError(409, 'The user has not picked a design yet');
       feedback = await store.askReview(id, kind, review);
     } else if (action === 'POST /resolve') {
-      const { resolution, isDropped, beforeScreenshotPngBase64, afterScreenshotPngBase64 } = await readJson(request);
+      const { resolution, changeSummary, isDropped, beforeScreenshotPngBase64, afterScreenshotPngBase64 } = await readJson(request);
       if (typeof resolution !== 'string' || !resolution.trim()) {
         throw new RequestError(400, 'resolution must say what was done');
+      }
+      if (changeSummary !== undefined && (typeof changeSummary !== 'string' || !changeSummary.trim() || changeSummary.trim().length > maxChangeSummaryLength)) {
+        throw new RequestError(400, `changeSummary must be one sentence of at most ${maxChangeSummaryLength} characters`);
       }
       if (!feedback.resolvedAt && !isDropped && ![null, 'ship'].includes(designFirstStep(feedback))) {
         throw new RequestError(409, 'The user has not approved what was built yet. Ask with review_build first');
       }
       feedback = await store.resolve(id, resolution.trim(), {
+        changeSummary: changeSummary?.trim(),
         before: decodePng(beforeScreenshotPngBase64, 'beforeScreenshotPngBase64'),
         after: decodePng(afterScreenshotPngBase64, 'afterScreenshotPngBase64'),
       });

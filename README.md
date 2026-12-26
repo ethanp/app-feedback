@@ -6,7 +6,7 @@ Send feedback from inside your own apps, and have Claude Code work through it.
   them on disk.
 - `feedback_mcp.mjs` is an MCP server that gives Claude Code the queue: list it,
   look at a screenshot, mark an item in progress, resolve it with a sentence on
-  what was done and, when the fix shows on screen, screenshots from before and
+  what was done, a shorter one for the app's list, and, when the fix shows on screen, screenshots from before and
   after it.
 
 Node 20 or later, no npm dependencies.
@@ -63,8 +63,14 @@ item started over two hours ago no longer holds the others back.
 | `FEEDBACK_SESSION_SETTINGS` | Optional file of Claude Code settings (JSON) for these sessions only, such as `autoMode` rules |
 | `CLAUDE_BIN` | The `claude` command, signed in. Default `claude` |
 
-Run `claude` in that folder once first, to sign in and accept the folder and its
-MCP servers; a background session cannot answer those prompts.
+Run `claude` in that folder once first, to sign in and accept the folder; a
+background session cannot answer that prompt. MCP servers in the folder's
+`.mcp.json` that you have not approved are left out of these sessions, so a new
+one does not stop them.
+
+If a session still waits at a prompt two minutes after it started, the item's
+progress says so and gives the command that opens it. If the session is over and
+never began, the item gets a new one.
 
 The session runs unattended on text that came from your apps. Anyone who has the
 password can put text in front of it, so give your instructions and its

@@ -273,6 +273,13 @@ runStdioMcpServer({
         properties: {
           id: idProperty,
           resolution: { type: 'string', description: 'What was done about it, in a sentence. The user reads it in the app.' },
+          changeSummary: {
+            type: 'string',
+            maxLength: 90,
+            description:
+              'What changed, as one short plain sentence of at most 90 characters, such as "Moved the rest ' +
+              'timer under the set list." The app shows it in place of the message in its list.',
+          },
           beforeScreenshotPath: {
             type: 'string',
             description:
@@ -285,13 +292,14 @@ runStdioMcpServer({
             description: 'PNG file of the same view once fixed, such as one taken while checking it. Shown beside the before.',
           },
         },
-        required: ['id', 'resolution'],
+        required: ['id', 'resolution', 'changeSummary'],
         additionalProperties: false,
       },
-      async run({ id, resolution, isDropped, beforeScreenshotPath, afterScreenshotPath }) {
+      async run({ id, resolution, changeSummary, isDropped, beforeScreenshotPath, afterScreenshotPath }) {
         const path = `/feedback/${encodeURIComponent(id)}/resolve`;
         const body = {
           resolution,
+          changeSummary,
           isDropped,
           beforeScreenshotPngBase64: await base64Of(beforeScreenshotPath),
           afterScreenshotPngBase64: await base64Of(afterScreenshotPath),

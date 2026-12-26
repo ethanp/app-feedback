@@ -166,7 +166,7 @@ export class FeedbackStore {
         conversation: withMessage(withMessage(conversation, result), message),
         // The next fix has a result, a session and a review of its own.
         ...Object.fromEntries(
-          ['resolvedAt', 'resolution', 'hasBeforeScreenshot', 'hasAfterScreenshot', 'startedAt', 'sessionStartedAt', 'progress', 'buildReview']
+          ['resolvedAt', 'resolution', 'changeSummary', 'hasBeforeScreenshot', 'hasAfterScreenshot', 'startedAt', 'sessionStartedAt', 'progress', 'buildReview']
             .map((field) => [field, undefined]),
         ),
       };
@@ -217,10 +217,10 @@ export class FeedbackStore {
 
   /**
    * Closes it with what was done. `pictures` holds optional `before` and `after`
-   * PNGs of the fix. Resolving again rewrites the note and any picture given, and
-   * keeps when it was first resolved.
+   * PNGs of the fix. Resolving again rewrites the note, its summary and any picture
+   * given, and keeps when it was first resolved.
    */
-  async resolve(id, resolution, { before, after } = {}) {
+  async resolve(id, resolution, { changeSummary, before, after } = {}) {
     if (!(await this.find(id))) return null;
     if (unreadFollowUps(await this.find(id)).length > 0) throw new UnreadFollowUp();
     if (before) await writeFile(this.#fixScreenshotPath(id, 'before'), before);
@@ -231,6 +231,8 @@ export class FeedbackStore {
       return {
         resolvedAt: feedback.resolvedAt ?? new Date().toISOString(),
         resolution,
+        // Left out, an earlier one goes: it may no longer say what was done.
+        changeSummary,
         ...(before ? { hasBeforeScreenshot: true } : {}),
         ...(after ? { hasAfterScreenshot: true } : {}),
       };
